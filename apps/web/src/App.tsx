@@ -1,8 +1,13 @@
 import React, { lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
-  SKILLS,
+  ENEMIES,
+  ITEMS,
+  NODES,
+  REGIONS,
+  REGION_LIST,
   SKILL_INFO,
   TIERS,
+  isRegionUnlocked,
   type Activity,
   type Character,
   type Skill,
@@ -264,11 +269,22 @@ function WorldArt() {
 }
 function activityName(activity: Activity) {
   return activity.kind === "gather"
-    ? SKILL_INFO[activity.skill].name
+    ? NODES[activity.nodeId].name
     : activity.kind === "combat"
-      ? "Auto-combat"
+      ? `Fighting: ${ENEMIES[activity.enemyId].name}`
       : "Resting";
 }
+const tierLabel = (tier: number) =>
+  TIERS.find((entry) => entry.tier === tier)?.label ?? "";
+const percent = (weight: number, table: readonly { weight: number }[]) =>
+  Math.round((weight / table.reduce((sum, e) => sum + e.weight, 0)) * 100);
+/** Map pins reuse the slice's four positions, keyed by the node's skill. */
+const PIN_CLASS: Record<Skill, string> = {
+  woodcutting: "node-wood",
+  mining: "node-mine",
+  fishing: "node-fish",
+  foraging: "node-herb",
+};
 class ViewerBoundary extends React.Component<
   React.PropsWithChildren,
   { failed: boolean }
@@ -407,7 +423,10 @@ export default function App() {
     }
   };
   const act = (activity: Activity) => void mutate("/api/activity", activity);
+  const travelTo = (regionId: string) => void mutate("/api/travel", { regionId });
   const character = snapshot?.character;
+  const region = character ? REGIONS[character.regionId] : REGIONS.hearthwild;
+  const regionIndex = REGION_LIST.indexOf(region);
   const totalItems =
     character?.inventory.reduce((sum, item) => sum + item.quantity, 0) || 0;
   if (loading)
@@ -624,7 +643,7 @@ export default function App() {
               <Icon
                 name={
                   character.activity.kind === "gather"
-                    ? character.activity.skill
+                    ? NODES[character.activity.nodeId].skill
                     : character.activity.kind === "combat"
                       ? "combat"
                       : "rest"
@@ -683,19 +702,48 @@ export default function App() {
             <div className="world-title">
               <div>
                 <p className="eyebrow">
-                  REGION 01 <span className="title-dot">·</span> A PLACE TO
-                  BEGIN
+                  REGION {String(regionIndex + 1).padStart(2, "0")}{" "}
+                  <span className="title-dot">·</span> LEVELS{" "}
+                  {region.levelBand[0]}–{region.levelBand[1]}
                 </p>
                 <h1>
-                  The Hearthwild
+                  {region.name}
                   <span className="title-leaf">
                     <Icon name="leaf" size={27} />
                   </span>
                 </h1>
-                <p>A small clearing. More than enough to start.</p>
+                <p>{region.description}</p>
               </div>
-              <span className="coordinate-badge">⌖ 00, 00</span>
+              <span className="coordinate-badge">
+                ⌖ {(character.renown[region.id] ?? 0).toLocaleString()} renown
+              </span>
             </div>
+            <nav className="region-strip" aria-label="Regions">
+              {REGION_LIST.map((entry) => {
+                const here = entry.id === region.id;
+                const open = isRegionUnlocked(character.renown, entry.id);
+                const unlock = entry.unlock;
+                return (
+                  <button
+                    key={entry.id}
+                    className={`region-chip ${here ? "is-here" : ""}`}
+                    aria-label={`Travel to ${entry.name}`}
+                    aria-current={here ? "location" : undefined}
+                    disabled={busy || here || !open}
+                    onClick={() => travelTo(entry.id)}
+                  >
+                    <strong>{entry.name}</strong>
+                    <small>
+                      {here
+                        ? "You are here"
+                        : open
+                          ? `Levels ${entry.levelBand[0]}–${entry.levelBand[1]}`
+                          : `Needs ${unlock!.renown} renown in ${REGIONS[unlock!.regionId].name} (${character.renown[unlock!.regionId] ?? 0})`}
+                    </small>
+                  </button>
+                );
+              })}
+            </nav>
             {notice && (
               <div className="catchup-notice" role="status">
                 {notice}
@@ -707,46 +755,33 @@ export default function App() {
                 </button>
               </div>
             )}
-            <section className="map-panel" aria-label="Hearthwild map">
+            <section className="map-panel" aria-label={`${region.name} map`}>
               <WorldArt />
               <div className="map-topline">
                 <span>
-                  <i /> HEARTHWILD CLEARING
+                  <i /> {region.name.toUpperCase()}
                 </span>
-                <span>ONE TILE · FOUR OPPORTUNITIES</span>
+                <span>
+                  {region.nodes.length} NODES · {region.enemies.length} THREATS
+                </span>
               </div>
-              <button
-                className={`map-node node-wood ${character.activity.kind === "gather" && character.activity.skill === "woodcutting" ? "node-active" : ""}`}
-                aria-label="Select woodcutting on map"
-                onClick={() => act({ kind: "gather", skill: "woodcutting" })}
-                disabled={busy}
-              >
-                <Icon name="woodcutting" size={18} />
-              </button>
-              <button
-                className="map-node node-mine"
-                aria-label="Select mining on map"
-                onClick={() => act({ kind: "gather", skill: "mining" })}
-                disabled={busy}
-              >
-                <Icon name="mining" size={18} />
-              </button>
-              <button
-                className="map-node node-fish"
-                aria-label="Select fishing on map"
-                onClick={() => act({ kind: "gather", skill: "fishing" })}
-                disabled={busy}
-              >
-                <Icon name="fishing" size={18} />
-              </button>
-              <button
-                className="map-node node-herb"
-                aria-label="Select foraging on map"
-                onClick={() => act({ kind: "gather", skill: "foraging" })}
-                disabled={busy}
-              >
-                <Icon name="foraging" size={18} />
-              </button>
+              {region.nodes.map((nodeId) => {
+                const node = NODES[nodeId];
+                const active =
+                  character.activity.kind === "gather" &&
+                  character.activity.nodeId === nodeId;
+                return (
+                  <button
+                    key={nodeId}
+                    className={`map-node ${PIN_CLASS[node.skill]} ${active ? "node-active" : ""}`}
+                    aria-label={`Select ${node.name} on map`}
+                    onClick={() => act({ kind: "gather", nodeId })}
+                    disabled={busy}
+                  >
+                    <Icon name={node.skill} size={18} />
+                  </button>
+                );
+              })}
               <span className="map-player">
                 {character.name}
                 <span>YOU ARE HERE</span>
@@ -789,14 +824,16 @@ export default function App() {
                 <span>CHOOSE AN ACTIVITY</span>
               </div>
               <div className="skill-grid">
-                {SKILLS.map((skill, index) => {
+                {region.nodes.map((nodeId, index) => {
+                  const node = NODES[nodeId];
+                  const skill = node.skill;
                   const active =
                     character.activity.kind === "gather" &&
-                    character.activity.skill === skill;
+                    character.activity.nodeId === nodeId;
                   return (
                     <article
                       className={`skill-card ${active ? "is-active" : ""}`}
-                      key={skill}
+                      key={nodeId}
                       style={
                         {
                           "--skill-color": colors[skill],
@@ -807,30 +844,44 @@ export default function App() {
                         <span className="skill-icon">
                           <Icon name={skill} size={25} />
                         </span>
-                        <span className="skill-number">0{index + 1}</span>
+                        <span className="skill-number">
+                          {SKILL_INFO[skill].name.toUpperCase()} · 0{index + 1}
+                        </span>
                       </div>
-                      <h3>{SKILL_INFO[skill].name}</h3>
-                      <p>{SKILL_INFO[skill].description}</p>
+                      <h3>{node.name}</h3>
+                      <p>{node.description}</p>
+                      <ul className="loot-list" aria-label={`${node.name} finds`}>
+                        {node.loot.map((entry) => {
+                          const item = ITEMS[entry.itemId];
+                          return (
+                            <li key={entry.itemId} title={item.flavor}>
+                              <span className={`tier tier-${item.tier}`}>
+                                {item.tier}
+                              </span>
+                              {item.name}
+                              <small>
+                                {percent(entry.weight, node.loot)}% ×
+                                {entry.quantity}
+                              </small>
+                            </li>
+                          );
+                        })}
+                      </ul>
                       <div className="skill-stat">
                         <span>
                           {character.skills[skill].actions.toLocaleString()}{" "}
-                          actions
+                          {SKILL_INFO[skill].name.toLowerCase()} actions
                         </span>
-                        <strong>
-                          {character.skills[skill].items.toLocaleString()}
-                          <small> items</small>
-                        </strong>
                       </div>
                       <button
                         aria-label={`Gather ${SKILL_INFO[skill].resource}`}
                         className="skill-button"
                         disabled={busy || active}
-                        onClick={() => act({ kind: "gather", skill })}
+                        onClick={() => act({ kind: "gather", nodeId })}
                       >
                         {active ? (
                           <>
-                            <span className="active-dot" /> Gathering{" "}
-                            {SKILL_INFO[skill].resource.toLowerCase()}
+                            <span className="active-dot" /> Working here
                           </>
                         ) : (
                           <>
@@ -844,8 +895,8 @@ export default function App() {
                 })}
               </div>
               <p className="gathering-footnote">
-                One activity at a time. Each tick rolls a reward tier; rarer
-                finds yield fewer items.
+                One activity at a time. Each tick rolls once on that place's
+                own finds, and work here earns renown in {region.name}.
               </p>
             </section>
             <section
@@ -856,13 +907,16 @@ export default function App() {
                 <Icon name="combat" size={28} />
               </div>
               <div className="combat-description">
-                <p className="mini-label">AT THE EDGE OF THE CLEARING</p>
-                <h2 id="combat-heading">A little trouble in the brush.</h2>
-                <p>Bramble rat · 1v1 auto-combat · 6 attack / 3 retaliation</p>
+                <p className="mini-label">THREATS NEARBY</p>
+                <h2 id="combat-heading">Trouble in {region.name}.</h2>
+                <p>
+                  1v1 auto-combat · you hit for 6 · {character.combat.wins}{" "}
+                  wins · {character.combat.defeats} defeats
+                </p>
                 <div className="enemy-health">
-                  <span>{character.combat.enemyName}</span>
+                  <span>{ENEMIES[character.combat.enemyId].name}</span>
                   <progress
-                    aria-label="Bramble rat health"
+                    aria-label={`${ENEMIES[character.combat.enemyId].name} health`}
                     max={character.combat.enemyMaxHp}
                     value={character.combat.enemyHp}
                   />
@@ -871,31 +925,50 @@ export default function App() {
                   </span>
                 </div>
               </div>
-              <div className="combat-controls">
-                <span>
-                  <strong>{character.combat.wins}</strong> wins{" "}
-                  <span className="title-dot">·</span>{" "}
-                  <strong>{character.combat.defeats}</strong> defeats
-                </span>
-                <button
-                  onClick={() => act({ kind: "combat" })}
-                  disabled={busy || character.activity.kind === "combat"}
-                >
-                  {character.activity.kind === "combat" ? (
-                    <>
-                      <span className="active-dot" /> Fighting
-                    </>
-                  ) : (
-                    "Fight Bramble rat"
-                  )}
-                  {character.activity.kind !== "combat" && (
-                    <Icon name="arrow" size={16} />
-                  )}
-                </button>
-              </div>
+              <ul className="enemy-list">
+                {region.enemies.map((enemyId) => {
+                  const enemy = ENEMIES[enemyId];
+                  const active =
+                    character.activity.kind === "combat" &&
+                    character.activity.enemyId === enemyId;
+                  return (
+                    <li key={enemyId} className="combat-controls">
+                      <span>
+                        <strong>{enemy.name}</strong>
+                        <span>
+                          Lv {enemy.level} · {enemy.maxHp} HP / {enemy.attack}{" "}
+                          atk
+                        </span>
+                        <small>
+                          {enemy.description} Drops{" "}
+                          {enemy.drops
+                            .map((d) => ITEMS[d.itemId].name.toLowerCase())
+                            .join(", ")}
+                          .
+                        </small>
+                      </span>
+                      <button
+                        onClick={() => act({ kind: "combat", enemyId })}
+                        disabled={busy || active}
+                        aria-label={`Fight ${enemy.name}`}
+                      >
+                        {active ? (
+                          <>
+                            <span className="active-dot" /> Fighting
+                          </>
+                        ) : (
+                          <>
+                            Fight <Icon name="arrow" size={16} />
+                          </>
+                        )}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
             </section>
             <footer className="world-footer">
-              <span>THE HEARTHWILD · VERTICAL SLICE 01</span>
+              <span>{region.name.toUpperCase()} · VERTICAL SLICE 01</span>
               <span>Gather. Fight. Rest. Return.</span>
             </footer>
           </div>
@@ -914,12 +987,12 @@ export default function App() {
                 Small finds, steadily collected.
               </p>
               <div className="tier-legend">
-                <span>RESOURCE</span>
+                <span>RARITY</span>
                 <div>
                   {TIERS.map((tier) => (
                     <span
                       key={tier.tier}
-                      title={`${tier.label}: ${tier.weight}% chance, ${tier.quantity} items`}
+                      title={tier.label}
                       className={`tier tier-${tier.tier}`}
                     >
                       {tier.tier}
@@ -927,53 +1000,42 @@ export default function App() {
                   ))}
                 </div>
               </div>
-              {SKILLS.map((skill) => (
-                <div className="inventory-row" key={skill}>
-                  <span
-                    className="inventory-resource"
-                    style={{ color: colors[skill] }}
-                  >
-                    <Icon name={skill} size={17} />
-                    {SKILL_INFO[skill].resource}
-                  </span>
-                  <div>
-                    {TIERS.map((tier) => {
-                      const quantity =
-                        character.inventory.find(
-                          (stack) =>
-                            stack.skill === skill && stack.tier === tier.tier,
-                        )?.quantity || 0;
+              {character.inventory.length === 0 && (
+                <p className="inventory-intro">Nothing yet. Pick a place to work.</p>
+              )}
+              {REGION_LIST.map((home) => {
+                const stacks = character.inventory.filter(
+                  (stack) => ITEMS[stack.itemId].regionId === home.id,
+                );
+                return stacks.length === 0 ? null : (
+                  <div className="inventory-group" key={home.id}>
+                    <p className="mini-label">{home.name.toUpperCase()}</p>
+                    {stacks.map((stack) => {
+                      const item = ITEMS[stack.itemId];
                       return (
-                        <span
-                          className={`inventory-quantity ${quantity ? "has-items" : ""}`}
-                          key={tier.tier}
-                          aria-label={`${SKILL_INFO[skill].resource} tier ${tier.tier}: ${quantity}`}
-                          title={`${tier.label} ${SKILL_INFO[skill].resource}`}
+                        <div
+                          className="inventory-row"
+                          key={stack.itemId}
+                          title={item.flavor}
                         >
-                          {quantity ? quantity.toLocaleString() : "—"}
-                        </span>
+                          <span className="inventory-resource">
+                            <span className={`tier tier-${item.tier}`}>
+                              {item.tier}
+                            </span>
+                            {item.name}
+                          </span>
+                          <span
+                            className="inventory-quantity has-items"
+                            aria-label={`${item.name}: ${stack.quantity}`}
+                          >
+                            {stack.quantity.toLocaleString()}
+                          </span>
+                        </div>
                       );
                     })}
                   </div>
-                </div>
-              ))}
-              <details className="reward-details">
-                <summary>
-                  How reward tiers work <span>+</span>
-                </summary>
-                <div>
-                  {TIERS.map((tier) => (
-                    <p key={tier.tier}>
-                      <span className={`tier tier-${tier.tier}`}>
-                        T{tier.tier} {tier.label}
-                      </span>
-                      <span>
-                        {tier.weight}% · {tier.quantity} items
-                      </span>
-                    </p>
-                  ))}
-                </div>
-              </details>
+                );
+              })}
             </section>
             <section
               className="journal-panel"

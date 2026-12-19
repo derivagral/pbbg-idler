@@ -1,15 +1,18 @@
-/** Wire contract v1. Inputs are intentions; only the server advances state. */
+/** Wire contract v2. Inputs are intentions; only the server advances state. */
+import type { RegionId } from "./content.ts";
+export * from "./content.ts";
 export const SKILLS = ["woodcutting", "mining", "fishing", "foraging"] as const;
 export type Skill = (typeof SKILLS)[number];
 export type Tier = 1 | 2 | 3 | 4 | 5;
 export const TICK_MS = 2_000;
 export const MAX_OFFLINE_TICKS = 43_200; // 24 hours per reconciliation
+/** Rarity scale for items. Drop odds live in each node's or enemy's loot table. */
 export const TIERS = [
-  { tier: 1, weight: 60, quantity: 5, label: "Common" },
-  { tier: 2, weight: 25, quantity: 4, label: "Uncommon" },
-  { tier: 3, weight: 10, quantity: 3, label: "Rare" },
-  { tier: 4, weight: 4, quantity: 2, label: "Epic" },
-  { tier: 5, weight: 1, quantity: 1, label: "Mythic" },
+  { tier: 1, label: "Common" },
+  { tier: 2, label: "Uncommon" },
+  { tier: 3, label: "Rare" },
+  { tier: 4, label: "Relic" },
+  { tier: 5, label: "Mythic" },
 ] as const;
 export const SKILL_INFO: Record<
   Skill,
@@ -18,35 +21,35 @@ export const SKILL_INFO: Record<
   woodcutting: {
     name: "Woodcutting",
     resource: "Timber",
-    description: "Work the old-growth grove.",
+    description: "Fell and split wood.",
   },
   mining: {
     name: "Mining",
     resource: "Ore",
-    description: "Follow the copper seam.",
+    description: "Work ore from rock and mud.",
   },
   fishing: {
     name: "Fishing",
     resource: "Fish",
-    description: "Cast into the quiet stream.",
+    description: "Cast into whatever water there is.",
   },
   foraging: {
     name: "Foraging",
     resource: "Herbs",
-    description: "Search the meadow undergrowth.",
+    description: "Search the undergrowth.",
   },
 };
+/** Activities point at content ids in the character's current region. */
 export type Activity =
   | { kind: "idle" }
-  | { kind: "gather"; skill: Skill }
-  | { kind: "combat" };
+  | { kind: "gather"; nodeId: string }
+  | { kind: "combat"; enemyId: string };
 export interface Account {
   id: string;
   username: string;
 }
 export interface InventoryStack {
-  skill: Skill;
-  tier: Tier;
+  itemId: string;
   quantity: number;
 }
 export interface GameEvent {
@@ -58,14 +61,17 @@ export interface GameEvent {
 export interface Character {
   id: string;
   name: string;
-  tileId: "hearthwild";
+  regionId: RegionId;
   activity: Activity;
   hp: number;
   maxHp: number;
   skills: Record<Skill, { actions: number; items: number }>;
   inventory: InventoryStack[];
+  /** Actions and kills per region; opens later regions. */
+  renown: Partial<Record<RegionId, number>>;
   combat: {
-    enemyName: "Bramble rat";
+    /** Current opponent; its HP persists only while it stays selected. */
+    enemyId: string;
     enemyHp: number;
     enemyMaxHp: number;
     wins: number;
@@ -80,7 +86,6 @@ export interface Snapshot {
   character: Character | null;
   serverTime: number;
   tickMs: number;
-  tile: { id: "hearthwild"; name: "The Hearthwild"; description: string };
   catchup: { ticks: number; capped: boolean };
 }
 export interface Credentials {
@@ -92,7 +97,8 @@ export interface ApiError {
 }
 /** API (same-origin cookies): POST /api/auth/register or /login -> Snapshot;
  * POST /api/auth/logout -> {ok:true}; GET /api/state -> Snapshot;
- * POST /api/character {name} -> Snapshot; POST /api/activity Activity -> Snapshot.
+ * POST /api/character {name} -> Snapshot; POST /api/activity Activity -> Snapshot;
+ * POST /api/travel {regionId} -> Snapshot (must be unlocked; sets activity to idle).
  * Username: 3–24 ASCII letters/digits/underscore. Password: 8–128 chars.
  * Character: 2–24 trimmed letters/digits/spaces/apostrophe/hyphen.
  * JSON mutations reject unknown properties, including client clocks/rewards/health.

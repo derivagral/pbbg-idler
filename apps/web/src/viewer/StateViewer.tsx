@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { Character, Skill } from "@idler/contracts";
+import { NODES, type Character, type Skill } from "@idler/contracts";
 import { Engine } from "@babylonjs/core/Engines/engine";
 import { Scene } from "@babylonjs/core/scene";
 import { ArcRotateCamera } from "@babylonjs/core/Cameras/arcRotateCamera";
@@ -422,15 +422,16 @@ export default function StateViewer({ character }: { character: Character }) {
 
 function paintSnapshot(view: ViewState, character: Character) {
   const { activity } = character;
-  for (const [skill, marker] of Object.entries(view.markers)) {
-    marker.setEnabled(activity.kind === "gather" && activity.skill === skill);
+  // The viewer still draws one generic tile; nodes map onto it by skill.
+  const skill = activity.kind === "gather" ? NODES[activity.nodeId].skill : null;
+  for (const [key, marker] of Object.entries(view.markers)) {
+    marker.setEnabled(key === skill);
   }
-  const position =
-    activity.kind === "gather"
-      ? LOCATIONS[activity.skill]
-      : activity.kind === "combat"
-        ? [-0.25, -0.4]
-        : [-0.6, -1.4];
+  const position = skill
+    ? LOCATIONS[skill]
+    : activity.kind === "combat"
+      ? [-0.25, -0.4]
+      : [-0.6, -1.4];
   view.player.position.set(position[0], 0.07, position[1]);
   view.playerHealth.scaling.x = Math.max(
     0,

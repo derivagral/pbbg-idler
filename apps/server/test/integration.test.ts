@@ -13,9 +13,11 @@ import {
 } from "../src/engine.ts";
 import {
   MAX_OFFLINE_TICKS,
-  SKILLS,
+  ENEMIES,
+  ITEMS,
+  NODES,
+  REGIONS,
   TICK_MS,
-  TIERS,
   type Snapshot,
   type Activity,
 } from "@idler/contracts";
@@ -175,7 +177,7 @@ test("register, create, logout and log back in using a private session cookie", 
   }
 });
 
-test("all four skills gather five weighted tiers, with descending productivity", async () => {
+test("each Hearthwild node rolls its own loot table by weight", async () => {
   const f = await fixture();
   try {
     const db = new DatabaseSync(f.dbPath);
@@ -188,36 +190,42 @@ test("all four skills gather five weighted tiers, with descending productivity",
     seeded.rng = 123456789;
     db.prepare("UPDATE characters SET state=?").run(JSON.stringify(seeded));
     db.close();
-    for (const skill of SKILLS) {
-      await f.select({ kind: "gather", skill });
+    let renown = 0;
+    for (const nodeId of REGIONS.hearthwild.nodes) {
+      const node = NODES[nodeId];
+      await f.select({ kind: "gather", nodeId });
       f.advance(10_000 * TICK_MS);
-      const snapshot = await f.state();
-      const character = snapshot.character!;
-      assert.equal(character.skills[skill].actions, 10_000);
-      const stacks = character.inventory.filter(
-        (stack) => stack.skill === skill,
-      );
-      assert.equal(stacks.length, 5);
-      const observed = TIERS.map(
-        (tier) =>
-          stacks.find((stack) => stack.tier === tier.tier)!.quantity /
-          tier.quantity,
+      const character = (await f.state()).character!;
+      renown += 10_000;
+      assert.equal(character.skills[node.skill].actions, 10_000);
+      assert.equal(character.renown.hearthwild, renown);
+      const total = node.loot.reduce((sum, entry) => sum + entry.weight, 0);
+      const observed = node.loot.map(
+        (entry) =>
+          character.inventory.find((stack) => stack.itemId === entry.itemId)!
+            .quantity / entry.quantity,
       );
       assert.equal(
         observed.reduce((a, b) => a + b, 0),
         10_000,
       );
-      for (const [index, tier] of TIERS.entries()) {
+      for (const [index, entry] of node.loot.entries()) {
+        const expected = (entry.weight / total) * 10_000;
         assert.ok(
-          Math.abs(observed[index] - tier.weight * 100) <= 200,
-          `${skill} T${tier.tier}: expected approximately ${tier.weight}%, observed ${observed[index] / 100}%`,
+          Math.abs(observed[index] - expected) <= 200,
+          `${nodeId} ${entry.itemId}: expected ~${expected}, observed ${observed[index]}`,
         );
+        assert.equal(ITEMS[entry.itemId].regionId, "hearthwild");
       }
-      for (let i = 1; i < observed.length; i++)
-        assert.ok(observed[i - 1] > observed[i], `${skill}: ${observed}`);
       assert.equal(
-        character.skills[skill].items,
-        stacks.reduce((total, item) => total + item.quantity, 0),
+        character.skills[node.skill].items,
+        node.loot.reduce(
+          (sum, entry) =>
+            sum +
+            character.inventory.find((stack) => stack.itemId === entry.itemId)!
+              .quantity,
+          0,
+        ),
       );
       assert.ok(character.events.length <= 30);
       assert.equal((await f.state()).catchup.ticks, 0);
@@ -227,21 +235,134 @@ test("all four skills gather five weighted tiers, with descending productivity",
   }
 });
 
+test("regions gate travel by renown and scope activities to the current region", async () => {
+  const f = await fixture();
+  try {
+    const travel = (regionId: string) =>
+      f.app.inject({
+        method: "POST",
+        url: "/api/travel",
+        headers: { cookie: f.cookie },
+        payload: { regionId },
+      });
+    const activity = (payload: object) =>
+      f.app.inject({
+        method: "POST",
+        url: "/api/activity",
+        headers: { cookie: f.cookie },
+        payload,
+      });
+    assert.equal((await travel("drowned-fen")).statusCode, 409);
+    assert.equal((await travel("atlantis")).statusCode, 400);
+    assert.equal(
+      (await activity({ kind: "gather", nodeId: "fen-channels" })).statusCode,
+      409,
+    );
+    const need = REGIONS["drowned-fen"].unlock!.renown;
+    await f.select({ kind: "gather", nodeId: "hw-stream" });
+    f.advance(need * TICK_MS);
+    const arrived = await travel("drowned-fen");
+    assert.equal(arrived.statusCode, 200);
+    const c = arrived.json<Snapshot>().character!;
+    assert.equal(c.regionId, "drowned-fen");
+    assert.deepEqual(c.activity, { kind: "idle" });
+    assert.equal(c.renown.hearthwild, need);
+    assert.equal(c.renown["drowned-fen"], 0);
+    assert.ok(c.events.some((e) => e.text === REGIONS["drowned-fen"].arrival));
+    assert.equal(
+      (await activity({ kind: "gather", nodeId: "hw-stream" })).statusCode,
+      409,
+    );
+    await f.select({ kind: "gather", nodeId: "fen-channels" });
+    f.advance(5 * TICK_MS);
+    const fen = (await f.state()).character!;
+    assert.equal(fen.renown["drowned-fen"], 5);
+    assert.ok(
+      fen.inventory.some((s) => ITEMS[s.itemId].regionId === "drowned-fen"),
+    );
+    assert.equal((await travel("kilnworks")).statusCode, 409);
+    assert.equal((await travel("hearthwild")).statusCode, 200);
+  } finally {
+    await f.close();
+  }
+});
+
+const v1Blob = () => ({
+  version: 1,
+  rng: 7,
+  eventSeq: 0,
+  character: {
+    id: "x",
+    name: "Old Timer",
+    tileId: "hearthwild",
+    activity: { kind: "gather", skill: "mining" },
+    hp: 30,
+    maxHp: 30,
+    skills: {
+      woodcutting: { actions: 2, items: 10 },
+      mining: { actions: 3, items: 9 },
+      fishing: { actions: 0, items: 0 },
+      foraging: { actions: 0, items: 0 },
+    },
+    inventory: [
+      { skill: "woodcutting", tier: 1, quantity: 10 },
+      { skill: "mining", tier: 2, quantity: 4 },
+      { skill: "mining", tier: 3, quantity: 3 },
+      { skill: "mining", tier: 5, quantity: 1 },
+    ],
+    combat: { enemyName: "Bramble rat", enemyHp: 18, enemyMaxHp: 18, wins: 5, defeats: 0 },
+    ticks: 5,
+    lastTickAt: 0,
+    events: [],
+  },
+});
+
+test("v1 character blobs upgrade to region content", () => {
+  const v1 = v1Blob();
+  const state = loadState(JSON.stringify(v1));
+  assert.equal(state.version, STATE_VERSION);
+  const c = state.character;
+  assert.equal(c.regionId, "hearthwild");
+  assert.deepEqual(c.activity, { kind: "gather", nodeId: "hw-seam" });
+  assert.equal(c.combat.enemyId, "bramble-rat");
+  assert.deepEqual(c.renown, { hearthwild: 10 });
+  assert.deepEqual(c.inventory, [
+    { itemId: "hearthwood-log", quantity: 10 },
+    { itemId: "tin-nugget", quantity: 7 },
+    { itemId: "kiln-token", quantity: 1 },
+  ]);
+  assert.ok(!("tileId" in c));
+});
+
+test("content tables are internally consistent", () => {
+  for (const region of Object.values(REGIONS)) {
+    for (const id of region.nodes) assert.equal(NODES[id].regionId, region.id);
+    for (const id of region.enemies)
+      assert.equal(ENEMIES[id].regionId, region.id);
+    if (region.unlock) assert.ok(REGIONS[region.unlock.regionId]);
+  }
+  for (const table of [
+    ...Object.values(NODES).map((n) => n.loot),
+    ...Object.values(ENEMIES).map((e) => e.drops),
+  ])
+    for (const entry of table) assert.ok(ITEMS[entry.itemId], entry.itemId);
+});
+
 test("switch settles old activity, does not double award, and keeps partial boundaries honest", async () => {
   const f = await fixture();
   try {
-    await f.select({ kind: "gather", skill: "mining" });
+    await f.select({ kind: "gather", nodeId: "hw-seam" });
     f.advance(TICK_MS + 1000);
     const first = await f.state();
     assert.equal(first.character!.skills.mining.actions, 1);
-    const switched = await f.select({ kind: "gather", skill: "fishing" });
+    const switched = await f.select({ kind: "gather", nodeId: "hw-stream" });
     assert.equal(switched.character!.lastTickAt, f.now);
     f.advance(1000);
     assert.equal((await f.state()).character!.skills.fishing.actions, 0);
     f.advance(1000);
     assert.equal((await f.state()).character!.skills.fishing.actions, 1);
     f.advance(1000);
-    await f.select({ kind: "gather", skill: "fishing" });
+    await f.select({ kind: "gather", nodeId: "hw-stream" });
     f.advance(1000);
     assert.equal(
       (await f.state()).character!.skills.fishing.actions,
@@ -256,7 +377,7 @@ test("switch settles old activity, does not double award, and keeps partial boun
 test("persisted offline progress, RNG, sessions and remainder survive database reopen", async () => {
   const f = await fixture();
   try {
-    await f.select({ kind: "gather", skill: "foraging" });
+    await f.select({ kind: "gather", nodeId: "hw-meadow" });
     f.advance(TICK_MS + 123);
     const first = await f.state();
     const db = new DatabaseSync(f.dbPath);
@@ -306,7 +427,7 @@ test("persisted offline progress, RNG, sessions and remainder survive database r
 test("offline cap processes only the most recent day exactly once, retaining remainder", async () => {
   const f = await fixture();
   try {
-    await f.select({ kind: "gather", skill: "woodcutting" });
+    await f.select({ kind: "gather", nodeId: "hw-grove" });
     f.advance((MAX_OFFLINE_TICKS + 100) * TICK_MS + 999);
     const result = await f.state();
     assert.deepEqual(result.catchup, {
@@ -332,7 +453,7 @@ test("offline cap processes only the most recent day exactly once, retaining rem
 test("combat is one target, awards wins only on kills, handles defeat/recovery and rest", async () => {
   const f = await fixture();
   try {
-    await f.select({ kind: "combat" });
+    await f.select({ kind: "combat", enemyId: "bramble-rat" });
     f.advance(TICK_MS);
     let c = (await f.state()).character!;
     assert.equal(c.hp, 27);
@@ -363,7 +484,8 @@ test("combat is one target, awards wins only on kills, handles defeat/recovery a
     f.advance(TICK_MS);
     c = (await f.state()).character!;
     assert.equal(c.hp, 30);
-    assert.equal(c.inventory.length, 0);
+    assert.deepEqual(c.inventory, [{ itemId: "rat-tail", quantity: 4 }]);
+    assert.equal(c.renown.hearthwild, 4);
   } finally {
     await f.close();
   }
@@ -373,9 +495,11 @@ test("strict API rejects injected rewards/clocks and foreign origins; account da
   const f = await fixture();
   try {
     for (const payload of [
-      { kind: "gather", skill: "mining", now: 999999999 },
-      { kind: "combat", hp: 999 },
-      { kind: "gather", skill: "hacking" },
+      { kind: "gather", nodeId: "hw-seam", now: 999999999 },
+      { kind: "combat", enemyId: "bramble-rat", hp: 999 },
+      { kind: "gather", nodeId: "hacking" },
+      { kind: "gather", skill: "mining" },
+      { kind: "combat" },
       { kind: "idle", inventory: [] },
       [],
       null,
@@ -395,7 +519,7 @@ test("strict API rejects injected rewards/clocks and foreign origins; account da
           method: "POST",
           url: "/api/activity",
           headers: { cookie: f.cookie, origin: "https://evil.example" },
-          payload: { kind: "combat" },
+          payload: { kind: "combat", enemyId: "bramble-rat" },
         })
       ).statusCode,
       403,
@@ -406,7 +530,7 @@ test("strict API rejects injected rewards/clocks and foreign origins; account da
           method: "POST",
           url: "/api/activity",
           headers: { cookie: f.cookie, origin: "http://127.0.0.1:9999" },
-          payload: { kind: "combat" },
+          payload: { kind: "combat", enemyId: "bramble-rat" },
         })
       ).statusCode,
       403,
@@ -439,7 +563,7 @@ test("strict API rejects injected rewards/clocks and foreign origins; account da
           method: "POST",
           url: "/api/activity",
           headers: { cookie: otherCookie },
-          payload: { kind: "combat" },
+          payload: { kind: "combat", enemyId: "bramble-rat" },
         })
       ).statusCode,
       409,
@@ -448,7 +572,7 @@ test("strict API rejects injected rewards/clocks and foreign origins; account da
       method: "POST",
       url: "/api/activity",
       headers: { cookie: "idler_session=forged" },
-      payload: { kind: "combat" },
+      payload: { kind: "combat", enemyId: "bramble-rat" },
     });
     assert.equal(unauthorized.statusCode, 401);
     const db = new DatabaseSync(f.dbPath);
@@ -561,7 +685,7 @@ test("background ticker persists progress without an HTTP client connection", as
       method: "POST",
       url: "/api/activity",
       headers: { cookie },
-      payload: { kind: "gather", skill: "fishing" },
+      payload: { kind: "gather", nodeId: "hw-stream" },
     });
     // A corrupt character row must not stop other characters from ticking.
     const writer = new DatabaseSync(dbPath);
@@ -592,7 +716,7 @@ test("background ticker persists progress without an HTTP client connection", as
 
 test("server clock moving backward cannot mint negative ticks or duplicate rewards", () => {
   const state = createCharacter("Clock Warden", 100_000);
-  state.character.activity = { kind: "gather", skill: "mining" };
+  state.character.activity = { kind: "gather", nodeId: "hw-seam" };
   assert.deepEqual(reconcile(state, 90_000), { ticks: 0, capped: false });
   assert.equal(state.character.lastTickAt, 100_000);
   assert.deepEqual(reconcile(state, 102_000), { ticks: 1, capped: false });
@@ -642,9 +766,10 @@ test("concurrent registrations and character creation return 409, not 500", asyn
 test("stored state is versioned and legacy blobs upgrade on load", () => {
   const state = createCharacter("Archivist", 0);
   assert.equal(state.version, STATE_VERSION);
-  const legacy = JSON.parse(JSON.stringify(state));
+  // Unversioned blobs predate versioning and carry the v1 shape.
+  const legacy: Record<string, unknown> = v1Blob();
   delete legacy.version;
-  assert.equal(loadState(JSON.stringify(legacy)).version, 1);
+  assert.equal(loadState(JSON.stringify(legacy)).version, STATE_VERSION);
   assert.throws(() =>
     loadState(JSON.stringify({ ...state, version: STATE_VERSION + 1 })),
   );

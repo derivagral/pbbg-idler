@@ -1,18 +1,27 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import {
+  ENEMIES,
+  ITEMS,
+  ITEM_LIST,
   MAX_OFFLINE_TICKS,
+  NODES,
+  PLAYER_BASE,
+  REGIONS,
+  RENOWN_PER_ACTION,
   SKILLS,
   SKILL_INFO,
+  START_REGION,
   TICK_MS,
-  TIERS,
   type Activity,
   type Character,
   type GameEvent,
+  type LootEntry,
+  type RegionId,
   type Skill,
 } from "@idler/contracts";
 
 /** Bump when the stored shape changes, and add a step to `loadState`. */
-export const STATE_VERSION = 1;
+export const STATE_VERSION = 2;
 /** Private persisted fields never appear on the wire. */
 export interface StoredCharacter {
   version: number;
@@ -36,9 +45,12 @@ export function loadState(json: string): StoredCharacter {
   state.version ??= 1;
   if (state.version > STATE_VERSION)
     throw new Error(`Unknown character state version ${state.version}`);
+  if (state.version === 1) upgradeV1(state);
   return state;
 }
 export function createCharacter(name: string, at: number): StoredCharacter {
+  const region = REGIONS[START_REGION];
+  const firstEnemy = ENEMIES[region.enemies[0]];
   const state: StoredCharacter = {
     version: STATE_VERSION,
     rng: randomBytes(4).readUInt32LE() || 1,
@@ -46,18 +58,19 @@ export function createCharacter(name: string, at: number): StoredCharacter {
     character: {
       id: randomUUID(),
       name,
-      tileId: "hearthwild",
+      regionId: region.id,
       activity: { kind: "idle" },
-      hp: 30,
-      maxHp: 30,
+      hp: PLAYER_BASE.maxHp,
+      maxHp: PLAYER_BASE.maxHp,
       skills: Object.fromEntries(
         SKILLS.map((skill) => [skill, { actions: 0, items: 0 }]),
       ) as Character["skills"],
       inventory: [],
+      renown: { [region.id]: 0 },
       combat: {
-        enemyName: "Bramble rat",
-        enemyHp: 18,
-        enemyMaxHp: 18,
+        enemyId: firstEnemy.id,
+        enemyHp: firstEnemy.maxHp,
+        enemyMaxHp: firstEnemy.maxHp,
         wins: 0,
         defeats: 0,
       },
@@ -66,7 +79,8 @@ export function createCharacter(name: string, at: number): StoredCharacter {
       events: [],
     },
   };
-  addEvent(state, at, "system", `${name} arrived in the Hearthwild.`);
+  addEvent(state, at, "system", `${name} arrived in ${region.name}.`);
+  addEvent(state, at, "system", region.arrival);
   return state;
 }
 function random(state: StoredCharacter): number {
@@ -77,70 +91,89 @@ function random(state: StoredCharacter): number {
   state.rng = n >>> 0;
   return state.rng / 0x1_0000_0000;
 }
-/** Lower chance and smaller yields for higher tiers. No input from clients. */
-function gather(state: StoredCharacter, skill: Skill, at: number) {
-  let roll = random(state) * 100;
-  const reward = TIERS.find((tier) => (roll -= tier.weight) < 0) ?? TIERS[4];
-  const character = state.character;
-  const stack = character.inventory.find(
-    (item) => item.skill === skill && item.tier === reward.tier,
-  );
-  if (stack) stack.quantity += reward.quantity;
-  else
-    character.inventory.push({
-      skill,
-      tier: reward.tier,
-      quantity: reward.quantity,
-    });
+/** Inventory order follows content order: region, then source, then rarity. */
+const ITEM_ORDER = new Map(ITEM_LIST.map((item, index) => [item.id, index]));
+function roll(state: StoredCharacter, table: readonly LootEntry[]): LootEntry {
+  let total = 0;
+  for (const entry of table) total += entry.weight;
+  let n = random(state) * total;
+  for (const entry of table) if ((n -= entry.weight) < 0) return entry;
+  return table[table.length - 1];
+}
+function grant(character: Character, itemId: string, quantity: number) {
+  const stack = character.inventory.find((entry) => entry.itemId === itemId);
+  if (stack) {
+    stack.quantity += quantity;
+    return;
+  }
+  character.inventory.push({ itemId, quantity });
   character.inventory.sort(
-    (a, b) =>
-      SKILLS.indexOf(a.skill) - SKILLS.indexOf(b.skill) || a.tier - b.tier,
+    (a, b) => ITEM_ORDER.get(a.itemId)! - ITEM_ORDER.get(b.itemId)!,
   );
-  character.skills[skill].actions++;
-  character.skills[skill].items += reward.quantity;
+}
+function earnRenown(character: Character) {
+  const id = character.regionId;
+  character.renown[id] = (character.renown[id] ?? 0) + RENOWN_PER_ACTION;
+}
+/** One roll on the node's own loot table. No input from clients. */
+function gather(state: StoredCharacter, nodeId: string, at: number) {
+  const character = state.character;
+  const node = NODES[nodeId];
+  const reward = roll(state, node.loot);
+  const item = ITEMS[reward.itemId];
+  grant(character, item.id, reward.quantity);
+  character.skills[node.skill].actions++;
+  character.skills[node.skill].items += reward.quantity;
+  earnRenown(character);
   addEvent(
     state,
     at,
     "gather",
-    `Gathered ${reward.quantity} ${reward.label.toLowerCase()} ${SKILL_INFO[skill].resource.toLowerCase()} (T${reward.tier}).`,
+    item.flavor
+      ? `Found ${item.name.toLowerCase()} at the ${node.name.toLowerCase()}. ${item.flavor}`
+      : `Gathered ${reward.quantity} ${item.name.toLowerCase()} (T${item.tier}).`,
   );
 }
 function fight(state: StoredCharacter, at: number) {
   const character = state.character;
   const combat = character.combat;
+  const enemy = ENEMIES[combat.enemyId];
   if (character.hp <= 0) {
     character.hp = character.maxHp;
     combat.enemyHp = combat.enemyMaxHp;
-    addEvent(
-      state,
-      at,
-      "combat",
-      "Recovered at the clearing. Ready for another encounter.",
-    );
+    addEvent(state, at, "combat", REGIONS[character.regionId].recovery);
     return;
   }
   if (combat.enemyHp <= 0) combat.enemyHp = combat.enemyMaxHp;
-  combat.enemyHp = Math.max(0, combat.enemyHp - 6);
+  combat.enemyHp = Math.max(0, combat.enemyHp - PLAYER_BASE.attack);
   if (combat.enemyHp === 0) {
     combat.wins++;
+    earnRenown(character);
+    const drop = roll(state, enemy.drops);
+    grant(character, drop.itemId, drop.quantity);
     addEvent(
       state,
       at,
       "combat",
-      "Defeated a Bramble rat. Another approaches the clearing.",
+      `Defeated a ${enemy.name.toLowerCase()}. Took ${drop.quantity} ${ITEMS[drop.itemId].name.toLowerCase()}.`,
     );
     return;
   }
-  character.hp = Math.max(0, character.hp - 3);
+  character.hp = Math.max(0, character.hp - enemy.attack);
   if (character.hp === 0) {
     combat.defeats++;
-    addEvent(state, at, "combat", "The Bramble rat won. Recovering next tick.");
+    addEvent(
+      state,
+      at,
+      "combat",
+      `The ${enemy.name.toLowerCase()} won. Recovering next tick.`,
+    );
   } else {
     addEvent(
       state,
       at,
       "combat",
-      `Hit the Bramble rat for 6. It struck back for 3.`,
+      `Hit the ${enemy.name.toLowerCase()} for ${PLAYER_BASE.attack}. It struck back for ${enemy.attack}.`,
     );
   }
 }
@@ -161,10 +194,14 @@ export function reconcile(
     character.lastTickAt += TICK_MS;
     character.ticks++;
     if (character.activity.kind === "gather")
-      gather(state, character.activity.skill, character.lastTickAt);
+      gather(state, character.activity.nodeId, character.lastTickAt);
     else if (character.activity.kind === "combat")
       fight(state, character.lastTickAt);
-    else character.hp = Math.min(character.maxHp, character.hp + 3);
+    else
+      character.hp = Math.min(
+        character.maxHp,
+        character.hp + PLAYER_BASE.restHeal,
+      );
   }
   if (capped)
     addEvent(
@@ -175,19 +212,90 @@ export function reconcile(
     );
   return { ticks, capped };
 }
+/** True when the activity targets content in the character's current region. */
+export function activityAvailable(character: Character, activity: Activity) {
+  const region = REGIONS[character.regionId];
+  if (activity.kind === "gather") return region.nodes.includes(activity.nodeId);
+  if (activity.kind === "combat")
+    return region.enemies.includes(activity.enemyId);
+  return true;
+}
+export function activityLabel(activity: Activity) {
+  return activity.kind === "gather"
+    ? `${SKILL_INFO[NODES[activity.nodeId].skill].name}: ${NODES[activity.nodeId].name}`
+    : activity.kind === "combat"
+      ? `Auto-combat: ${ENEMIES[activity.enemyId].name}`
+      : "Rest";
+}
 export function selectActivity(
   state: StoredCharacter,
   activity: Activity,
   now: number,
 ) {
-  state.character.activity = activity;
+  const character = state.character;
+  character.activity = activity;
   // Settle under the old action before calling this. No banked partial ticks on a switch.
-  state.character.lastTickAt = Math.max(state.character.lastTickAt, now);
-  const label =
-    activity.kind === "gather"
-      ? SKILL_INFO[activity.skill].name
-      : activity.kind === "combat"
-        ? "Auto-combat"
-        : "Rest";
-  addEvent(state, now, "system", `${label} selected.`);
+  character.lastTickAt = Math.max(character.lastTickAt, now);
+  // A new opponent starts fresh; re-selecting the same one keeps its wounds.
+  if (activity.kind === "combat" && activity.enemyId !== character.combat.enemyId) {
+    const enemy = ENEMIES[activity.enemyId];
+    character.combat.enemyId = enemy.id;
+    character.combat.enemyHp = enemy.maxHp;
+    character.combat.enemyMaxHp = enemy.maxHp;
+  }
+  addEvent(state, now, "system", `${activityLabel(activity)} selected.`);
+}
+/** Move to an unlocked region. Settle first; the character arrives resting. */
+export function travel(state: StoredCharacter, regionId: RegionId, now: number) {
+  const character = state.character;
+  const region = REGIONS[regionId];
+  const firstVisit = character.renown[regionId] === undefined;
+  character.regionId = regionId;
+  character.activity = { kind: "idle" };
+  character.lastTickAt = Math.max(character.lastTickAt, now);
+  character.renown[regionId] ??= 0;
+  const enemy = ENEMIES[region.enemies[0]];
+  character.combat.enemyId = enemy.id;
+  character.combat.enemyHp = enemy.maxHp;
+  character.combat.enemyMaxHp = enemy.maxHp;
+  addEvent(state, now, "system", `Travelled to ${region.name}.`);
+  if (firstVisit) addEvent(state, now, "system", region.arrival);
+}
+
+/** v1 -> v2: one fixed tile and tiered skill resources become region content. */
+const V1_NODE_BY_SKILL: Record<Skill, string> = {
+  woodcutting: "hw-grove",
+  mining: "hw-seam",
+  fishing: "hw-stream",
+  foraging: "hw-meadow",
+};
+interface V1Character {
+  tileId?: string;
+  activity: { kind: string; skill?: Skill };
+  inventory: { skill: Skill; tier: number; quantity: number }[];
+  combat: { enemyName?: string; wins: number };
+  skills: Character["skills"];
+}
+function upgradeV1(state: StoredCharacter) {
+  const old = state.character as unknown as V1Character;
+  const character = state.character;
+  delete old.tileId;
+  delete old.combat.enemyName;
+  character.regionId = START_REGION;
+  if (old.activity.kind === "gather")
+    character.activity = { kind: "gather", nodeId: V1_NODE_BY_SKILL[old.activity.skill!] };
+  else if (old.activity.kind === "combat")
+    character.activity = { kind: "combat", enemyId: "bramble-rat" };
+  character.combat.enemyId = "bramble-rat";
+  // Old T1 -> common, T2-3 -> uncommon, T4-5 -> the node's rare drop.
+  const inventory = old.inventory;
+  character.inventory = [];
+  for (const stack of inventory) {
+    const loot = NODES[V1_NODE_BY_SKILL[stack.skill]].loot;
+    const slot = stack.tier === 1 ? 0 : stack.tier <= 3 ? 1 : 2;
+    grant(character, loot[slot].itemId, stack.quantity);
+  }
+  const actions = SKILLS.reduce((sum, skill) => sum + old.skills[skill].actions, 0);
+  character.renown = { [START_REGION]: actions + old.combat.wins };
+  state.version = 2;
 }

@@ -14,18 +14,26 @@ import { existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  SKILLS,
+  ENEMIES,
+  NODES,
+  REGIONS,
   TICK_MS,
+  isRegionId,
+  isRegionUnlocked,
   type Account,
   type Activity,
   type Credentials,
+  type RegionId,
   type Snapshot,
 } from "@idler/contracts";
 import {
+  activityAvailable,
   createCharacter,
   loadState,
   reconcile,
   selectActivity,
+  travel,
+  type StoredCharacter,
 } from "./engine.ts";
 
 interface AccountRow extends Account {
@@ -83,17 +91,29 @@ function credentials(body: unknown): Credentials | null {
     return null;
   return { username: body.username.toLowerCase(), password: body.password };
 }
+const known = (table: object, id: unknown): id is string =>
+  typeof id === "string" && Object.hasOwn(table, id);
 function activity(body: unknown): Activity | null {
   if (!object(body)) return null;
   if (
     body.kind === "gather" &&
-    exact(body, ["kind", "skill"]) &&
-    SKILLS.includes(body.skill as (typeof SKILLS)[number])
+    exact(body, ["kind", "nodeId"]) &&
+    known(NODES, body.nodeId)
   )
-    return { kind: "gather", skill: body.skill as (typeof SKILLS)[number] };
-  if ((body.kind === "idle" || body.kind === "combat") && exact(body, ["kind"]))
-    return { kind: body.kind };
+    return { kind: "gather", nodeId: body.nodeId };
+  if (
+    body.kind === "combat" &&
+    exact(body, ["kind", "enemyId"]) &&
+    known(ENEMIES, body.enemyId)
+  )
+    return { kind: "combat", enemyId: body.enemyId };
+  if (body.kind === "idle" && exact(body, ["kind"])) return { kind: "idle" };
   return null;
+}
+function destination(body: unknown): RegionId | null {
+  return object(body) && exact(body, ["regionId"]) && isRegionId(body.regionId)
+    ? body.regionId
+    : null;
 }
 
 export async function buildApp(options: AppOptions = {}) {
@@ -188,12 +208,6 @@ export async function buildApp(options: AppOptions = {}) {
         character: state?.character ?? null,
         serverTime: time,
         tickMs: TICK_MS,
-        tile: {
-          id: "hearthwild",
-          name: "The Hearthwild",
-          description:
-            "A quiet frontier clearing: ancient trees, copper seams, a stream and wild herbs.",
-        },
         catchup,
       };
     } catch (error) {
@@ -366,16 +380,15 @@ export async function buildApp(options: AppOptions = {}) {
     }
     return reply.code(201).send(snapshot(account));
   });
-  app.post("/api/activity", async (request, reply) => {
-    const account = authenticated(request, reply);
-    if (!account) return;
-    const input = activity(request.body);
-    if (!input)
-      return deny(
-        reply,
-        400,
-        "Choose rest, combat or one of the four gathering skills.",
-      );
+  /**
+   * Settle, then apply a change inside one write transaction. `change` returns
+   * a 409 message to refuse, or nothing to save.
+   */
+  async function mutateCharacter(
+    account: AccountRow,
+    reply: FastifyReply,
+    change: (state: StoredCharacter, time: number) => string | void,
+  ) {
     const time = now();
     let catchup = { ticks: 0, capped: false };
     db.exec("BEGIN IMMEDIATE");
@@ -389,9 +402,13 @@ export async function buildApp(options: AppOptions = {}) {
       }
       const state = loadState(row.state);
       catchup = reconcile(state, time);
-      // Repeated selection cannot reset progress; an actual switch starts a new boundary.
-      if (JSON.stringify(state.character.activity) !== JSON.stringify(input))
-        selectActivity(state, input, time);
+      const refusal = change(state, time);
+      if (refusal) {
+        // Keep the settlement even when the request itself is refused.
+        saveCharacter.run(JSON.stringify(state), account.id);
+        db.exec("COMMIT");
+        return deny(reply, 409, refusal);
+      }
       saveCharacter.run(JSON.stringify(state), account.id);
       db.exec("COMMIT");
     } catch (error) {
@@ -401,6 +418,35 @@ export async function buildApp(options: AppOptions = {}) {
     const result = snapshot(account);
     result.catchup = catchup;
     return result;
+  }
+  app.post("/api/activity", async (request, reply) => {
+    const account = authenticated(request, reply);
+    if (!account) return;
+    const input = activity(request.body);
+    if (!input)
+      return deny(
+        reply,
+        400,
+        "Choose rest, a gathering node or an enemy.",
+      );
+    return mutateCharacter(account, reply, (state, time) => {
+      if (!activityAvailable(state.character, input))
+        return `That isn't in ${REGIONS[state.character.regionId].name}.`;
+      // Repeated selection cannot reset progress; an actual switch starts a new boundary.
+      if (JSON.stringify(state.character.activity) !== JSON.stringify(input))
+        selectActivity(state, input, time);
+    });
+  });
+  app.post("/api/travel", async (request, reply) => {
+    const account = authenticated(request, reply);
+    if (!account) return;
+    const regionId = destination(request.body);
+    if (!regionId) return deny(reply, 400, "Choose a known region.");
+    return mutateCharacter(account, reply, (state, time) => {
+      if (!isRegionUnlocked(state.character.renown, regionId))
+        return `${REGIONS[regionId].name} isn't open to you yet.`;
+      if (state.character.regionId !== regionId) travel(state, regionId, time);
+    });
   });
   app.get("/api/health", async () => ({ ok: true }));
   let ticker: ReturnType<typeof setInterval> | undefined;

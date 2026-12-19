@@ -2065,3 +2065,99 @@ progress::-moz-progress-bar {
     scroll-behavior: auto !important;
   }
 }
+
+/* Regions: travel strip, node finds, enemy roster, grouped inventory. */
+.region-strip {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 0 0 18px;
+}
+.region-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: flex-start;
+  min-width: 0;
+  flex: 1 1 150px;
+  text-align: left;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: #18231e80;
+  color: var(--paper);
+  font-size: 10px;
+}
+.region-chip small {
+  font-size: 8px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+.region-chip.is-here {
+  border-color: var(--gold);
+}
+.region-chip:disabled:not(.is-here) {
+  opacity: 0.55;
+}
+.loot-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 5px;
+  font-size: 9px;
+  color: #b9bea6;
+}
+.loot-list li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.loot-list small {
+  margin-left: auto;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.enemy-list {
+  list-style: none;
+  margin: 0 0 0 auto;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  flex: 0 1 300px;
+}
+.enemy-list .combat-controls {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0;
+}
+.enemy-list .combat-controls > span {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  line-height: 1.4;
+}
+.enemy-list small {
+  font-size: 7px;
+  color: #7f7c66;
+}
+.inventory-group {
+  margin-top: 14px;
+}
+.inventory-group .inventory-row {
+  padding: 9px 0;
+}
+@media (max-width: 760px) {
+  .combat-panel {
+    flex-wrap: wrap;
+  }
+  .enemy-list {
+    flex-basis: 100%;
+  }
+}
+.skill-card h3 {
+  overflow-wrap: anywhere;
+}
