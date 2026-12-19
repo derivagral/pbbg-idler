@@ -11,8 +11,11 @@ import {
   type Skill,
 } from "@idler/contracts";
 
+/** Bump when the stored shape changes, and add a step to `loadState`. */
+export const STATE_VERSION = 1;
 /** Private persisted fields never appear on the wire. */
 export interface StoredCharacter {
+  version: number;
   character: Character;
   rng: number;
   eventSeq: number;
@@ -26,8 +29,18 @@ export function addEvent(
   state.character.events.push({ id: ++state.eventSeq, at, kind, text });
   if (state.character.events.length > 30) state.character.events.shift();
 }
+/** Parse a stored blob and upgrade it to the current STATE_VERSION. */
+export function loadState(json: string): StoredCharacter {
+  const state = JSON.parse(json) as StoredCharacter;
+  // v0 -> v1: blobs written before versioning carry no version field.
+  state.version ??= 1;
+  if (state.version > STATE_VERSION)
+    throw new Error(`Unknown character state version ${state.version}`);
+  return state;
+}
 export function createCharacter(name: string, at: number): StoredCharacter {
   const state: StoredCharacter = {
+    version: STATE_VERSION,
     rng: randomBytes(4).readUInt32LE() || 1,
     eventSeq: 0,
     character: {

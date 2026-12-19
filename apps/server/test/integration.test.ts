@@ -5,7 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { buildApp } from "../src/app.ts";
-import { createCharacter, reconcile } from "../src/engine.ts";
+import {
+  STATE_VERSION,
+  createCharacter,
+  loadState,
+  reconcile,
+} from "../src/engine.ts";
 import {
   MAX_OFFLINE_TICKS,
   SKILLS,
@@ -174,7 +179,9 @@ test("all four skills gather five weighted tiers, with descending productivity",
   const f = await fixture();
   try {
     const db = new DatabaseSync(f.dbPath);
-    const row = db.prepare("SELECT state FROM characters").get() as {
+    const row = db
+      .prepare("SELECT state FROM characters WHERE account_id<>'bad'")
+      .get() as {
       state: string;
     };
     const seeded = JSON.parse(row.state);
@@ -556,10 +563,23 @@ test("background ticker persists progress without an HTTP client connection", as
       headers: { cookie },
       payload: { kind: "gather", skill: "fishing" },
     });
+    // A corrupt character row must not stop other characters from ticking.
+    const writer = new DatabaseSync(dbPath);
+    writer
+      .prepare(
+        "INSERT INTO accounts(id,username,salt,password_hash) VALUES('bad','bad','x','x')",
+      )
+      .run();
+    writer
+      .prepare("INSERT INTO characters(account_id,state) VALUES('bad','{oops')")
+      .run();
+    writer.close();
     clock += 5 * TICK_MS;
     await new Promise((resolve) => setTimeout(resolve, TICK_MS + 150));
     const db = new DatabaseSync(dbPath);
-    const row = db.prepare("SELECT state FROM characters").get() as {
+    const row = db
+      .prepare("SELECT state FROM characters WHERE account_id<>'bad'")
+      .get() as {
       state: string;
     };
     assert.equal(JSON.parse(row.state).character.skills.fishing.actions, 5);
@@ -578,4 +598,54 @@ test("server clock moving backward cannot mint negative ticks or duplicate rewar
   assert.deepEqual(reconcile(state, 102_000), { ticks: 1, capped: false });
   assert.deepEqual(reconcile(state, 101_000), { ticks: 0, capped: false });
   assert.equal(state.character.skills.mining.actions, 1);
+});
+
+test("concurrent registrations and character creation return 409, not 500", async () => {
+  const app = await buildApp({
+    dbPath: ":memory:",
+    startTicker: false,
+    serveWeb: false,
+  });
+  try {
+    const register = () =>
+      app.inject({
+        method: "POST",
+        url: "/api/auth/register",
+        payload: { username: "racer", password },
+      });
+    const codes = (await Promise.all([register(), register()]))
+      .map((r) => r.statusCode)
+      .sort();
+    assert.deepEqual(codes, [201, 409]);
+    const login = await app.inject({
+      method: "POST",
+      url: "/api/auth/login",
+      payload: { username: "racer", password },
+    });
+    const cookie = cookieOf(login);
+    const create = () =>
+      app.inject({
+        method: "POST",
+        url: "/api/character",
+        headers: { cookie },
+        payload: { name: "Twin" },
+      });
+    const created = (await Promise.all([create(), create()]))
+      .map((r) => r.statusCode)
+      .sort();
+    assert.deepEqual(created, [201, 409]);
+  } finally {
+    await app.close();
+  }
+});
+
+test("stored state is versioned and legacy blobs upgrade on load", () => {
+  const state = createCharacter("Archivist", 0);
+  assert.equal(state.version, STATE_VERSION);
+  const legacy = JSON.parse(JSON.stringify(state));
+  delete legacy.version;
+  assert.equal(loadState(JSON.stringify(legacy)).version, 1);
+  assert.throws(() =>
+    loadState(JSON.stringify({ ...state, version: STATE_VERSION + 1 })),
+  );
 });

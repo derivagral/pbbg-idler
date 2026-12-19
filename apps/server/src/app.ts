@@ -6,9 +6,10 @@ import {
   createHash,
   randomBytes,
   randomUUID,
-  scryptSync,
+  scrypt,
   timingSafeEqual,
 } from "node:crypto";
+import { promisify } from "node:util";
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,9 +23,9 @@ import {
 } from "@idler/contracts";
 import {
   createCharacter,
+  loadState,
   reconcile,
   selectActivity,
-  type StoredCharacter,
 } from "./engine.ts";
 
 interface AccountRow extends Account {
@@ -40,8 +41,19 @@ export interface AppOptions {
   now?: () => number;
   startTicker?: boolean;
   serveWeb?: boolean;
+  /** Trust X-Forwarded-* from a reverse proxy (rate limiting keys on client IP). */
+  trustProxy?: boolean;
 }
 const SESSION_NAME = "idler_session";
+const scryptAsync = promisify(scrypt) as (
+  password: string,
+  salt: string,
+  keylen: number,
+) => Promise<Buffer>;
+/** SQLite constraint violations surface as errors with this code. */
+const isConstraint = (error: unknown) =>
+  (error as { code?: string }).code === "ERR_SQLITE_ERROR" &&
+  /constraint/i.test((error as Error).message);
 const SESSION_AGE = 7 * 24 * 60 * 60 * 1000;
 const tokenHash = (token: string) =>
   createHash("sha256").update(token).digest("hex");
@@ -85,7 +97,11 @@ function activity(body: unknown): Activity | null {
 }
 
 export async function buildApp(options: AppOptions = {}) {
-  const app = Fastify({ bodyLimit: 4096, logger: false });
+  const app = Fastify({
+    bodyLimit: 4096,
+    logger: false,
+    trustProxy: options.trustProxy ?? process.env.TRUST_PROXY === "true",
+  });
   const now = options.now ?? Date.now;
   const dbPath =
     options.dbPath ??
@@ -160,7 +176,7 @@ export async function buildApp(options: AppOptions = {}) {
       const row = characterByAccount.get(account.id) as
         | CharacterRow
         | undefined;
-      const state = row ? (JSON.parse(row.state) as StoredCharacter) : null;
+      const state = row ? loadState(row.state) : null;
       const catchup = state
         ? reconcile(state, time)
         : { ticks: 0, capped: false };
@@ -257,7 +273,9 @@ export async function buildApp(options: AppOptions = {}) {
       id: randomUUID(),
       username: input.username,
       salt,
-      password_hash: scryptSync(input.password, salt, 64).toString("hex"),
+      password_hash: (await scryptAsync(input.password, salt, 64)).toString(
+        "hex",
+      ),
     };
     db.exec("BEGIN IMMEDIATE");
     try {
@@ -268,6 +286,9 @@ export async function buildApp(options: AppOptions = {}) {
       db.exec("COMMIT");
     } catch (error) {
       db.exec("ROLLBACK");
+      // A concurrent registration can win the race after the check above.
+      if (isConstraint(error))
+        return deny(reply, 409, "That username is already taken.");
       throw error;
     }
     return reply.code(201).send(snapshot(account));
@@ -277,7 +298,7 @@ export async function buildApp(options: AppOptions = {}) {
     if (!input) return deny(reply, 400, "Enter a valid username and password.");
     const account = accountByName.get(input.username) as AccountRow | undefined;
     // Perform the same expensive password work for unknown usernames.
-    const actual = scryptSync(
+    const actual = await scryptAsync(
       input.password,
       account?.salt ?? "unknown-account-salt",
       64,
@@ -333,10 +354,16 @@ export async function buildApp(options: AppOptions = {}) {
     if (characterByAccount.get(account.id))
       return deny(reply, 409, "This account already has a character.");
     const state = createCharacter(name, now());
-    db.prepare("INSERT INTO characters(account_id,state) VALUES(?,?)").run(
-      account.id,
-      JSON.stringify(state),
-    );
+    try {
+      db.prepare("INSERT INTO characters(account_id,state) VALUES(?,?)").run(
+        account.id,
+        JSON.stringify(state),
+      );
+    } catch (error) {
+      if (isConstraint(error))
+        return deny(reply, 409, "This account already has a character.");
+      throw error;
+    }
     return reply.code(201).send(snapshot(account));
   });
   app.post("/api/activity", async (request, reply) => {
@@ -360,7 +387,7 @@ export async function buildApp(options: AppOptions = {}) {
         db.exec("ROLLBACK");
         return deny(reply, 409, "Create a character first.");
       }
-      const state = JSON.parse(row.state) as StoredCharacter;
+      const state = loadState(row.state);
       catchup = reconcile(state, time);
       // Repeated selection cannot reset progress; an actual switch starts a new boundary.
       if (JSON.stringify(state.character.activity) !== JSON.stringify(input))
@@ -386,10 +413,15 @@ export async function buildApp(options: AppOptions = {}) {
           .prepare("SELECT account_id,state FROM characters")
           .all() as unknown as CharacterRow[];
         for (const row of rows) {
-          const state = JSON.parse(row.state) as StoredCharacter;
-          const result = reconcile(state, time);
-          if (result.ticks || result.capped)
-            saveCharacter.run(JSON.stringify(state), row.account_id);
+          // One bad row must not stall the world: skip it, keep ticking the rest.
+          try {
+            const state = loadState(row.state);
+            const result = reconcile(state, time);
+            if (result.ticks || result.capped)
+              saveCharacter.run(JSON.stringify(state), row.account_id);
+          } catch (error) {
+            app.log.error({ err: error, accountId: row.account_id });
+          }
         }
         db.prepare("DELETE FROM sessions WHERE expires_at<=?").run(time);
         db.exec("COMMIT");

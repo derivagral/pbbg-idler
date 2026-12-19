@@ -69,6 +69,7 @@ Integration tests cover authentication, account isolation, exact reward weights 
 - `PORT`: API and production frontend port (default `3001`).
 - `HOST`: bind address (default `0.0.0.0`).
 - `DB_PATH`: SQLite file (default `<repo>/data/game.sqlite`).
+- `TRUST_PROXY=true`: trust `X-Forwarded-*` headers when running behind a reverse proxy, so auth rate limits key on the real client IP (default off).
 - `COOKIE_SECURE=true`: mark session cookies Secure for an HTTPS environment (default off for local HTTP).
 
 This proof of concept runs one Node process against one local SQLite database. It has no external hosting dependency. Keep the database on persistent storage. Multi-instance scheduling, production account recovery and database migrations are outside this vertical slice. Do not run multiple tick schedulers against the same database.

@@ -343,12 +343,36 @@ export default function App() {
         if (mounted.current) setLoading(false);
       }
     };
-    void poll();
-    const interval = setInterval(() => void poll(), 1000);
+    // Chain polls instead of a fixed interval: a slow response is never
+    // superseded by the next request, and hidden tabs stop polling.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let inFlight = false;
+    const schedule = () => {
+      clearTimeout(timer);
+      if (mounted.current && !document.hidden)
+        timer = setTimeout(() => void loop(), 1000);
+    };
+    const loop = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        await poll();
+      } finally {
+        inFlight = false;
+      }
+      schedule();
+    };
+    const onVisibility = () => {
+      if (document.hidden) clearTimeout(timer);
+      else void loop();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    void loop();
     return () => {
       mounted.current = false;
       controller?.abort();
-      clearInterval(interval);
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, []);
   const mutate = async (path: string, body?: unknown) => {
