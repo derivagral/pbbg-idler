@@ -1,16 +1,43 @@
-# Vertical slice contract v1
+# Region and save contracts · v2
 
-Shared wire types and game constants are frozen in `packages/contracts/src/index.ts` before parallel implementation. Root owns contract and dependency changes.
+The [wire types](../packages/contracts/src/index.ts), [content definitions](../packages/contracts/src/content.ts) and [server engine](../apps/server/src/engine.ts) define the current build. [Worldbuilding notes](../creatives/README.md) can explore multiple alternatives without changing the runtime.
 
-- Backend agent owns `apps/server/src/**` and `apps/server/test/**`.
-- Frontend agent owns `apps/web/**`, excluding `apps/web/src/viewer/**` and package.json.
-- Babylon agent owns only `apps/web/src/viewer/**`.
-- Root owns root setup, shared contracts, docs, browser tests and integration fixes.
+## HTTP
 
-Backend exports async `buildApp({dbPath?, now?, startTicker?, serveWeb?})` returning a Fastify instance. `now` is an injectable trusted server clock for tests, never HTTP input. Default database is `data/game.sqlite` resolved from repo root. API runs on PORT (default 3001). Production serves built frontend, dev Vite proxies /api. SQLite commits authoritative timestamps, RNG state, session and full character atomically. Sessions use opaque random tokens (only hashes stored), HttpOnly SameSite cookies. Passwords use salted scrypt. Rate-limit auth. Reject foreign Origin mutations.
+Use same-origin session cookies. POST bodies are JSON. Successful game responses are `Snapshot` objects with account, nullable character, server time, tick duration and catch-up information.
 
-Tick every 2000ms, one selected activity. World content (regions, gathering nodes, enemies, items, loot tables) lives in `packages/contracts/src/content.ts`; see that file's header for which numbers are draft guesses. A character is in one region; activities target a node or enemy in it (`{kind:"gather",nodeId}`, `{kind:"combat",enemyId}`). Each gather rolls the node's own weighted loot table; each kill rolls the enemy's drops. Gathers and kills earn renown in the current region, and renown in one region unlocks the next (`POST /api/travel {regionId}`). Stored state is versioned; `loadState` upgrades older blobs. No crafting, quests, equipment, trading or extra systems. Skills track actions/items, no invented progression. Fight one chosen enemy at a time using its HP/attack from content; player 30 HP, attack 6, enemy strikes back only if alive. Next tick spawns new rat and may attack. On player defeat increment defeats; next tick recovers full HP, then resumes. Rest recovers HP by 3 per tick. Switching activity reconciles old action first and resets tick boundary to avoid partial action exploits. Combat carries HP between rounds. Combat rewards are wins, renown and one drop roll per kill. Events retain last 30. Catch-up processes at most the last 24h per reconciliation, discloses cap, preserves sub-tick remainder and does not re-award ticks on repeated reads or restart. Background ticker and lazy catch-up use the same engine. Gathering continues without any viewer/browser connection.
+| Request | Body | Result |
+| --- | --- | --- |
+| POST `/api/auth/register` or `/api/auth/login` | `{username, password}` | New session and snapshot |
+| POST `/api/auth/logout` | `{}` | Current session revoked, `{ok:true}` |
+| GET `/api/state` | — | Reconciled snapshot |
+| POST `/api/character` | `{name}` | One character in the starting region |
+| POST `/api/activity` | `{"kind":"idle"}`, `{"kind":"gather","nodeId":"hw-seam"}` or `{"kind":"combat","enemyId":"bramble-rat"}` | Select one local activity |
+| POST `/api/travel` | `{"regionId":"drowned-fen"}` | Enter an unlocked region |
+| GET `/api/health` | — | `{ok:true}` |
 
-Frontend uses credentials same-origin fetch, polls /api/state each second, no local game state mutation or client ticks. Register/login, create one character, map, gather/fight/rest, inventory tiers, activity/events. Responsive dark forest field-journal interface. Optional viewer mounted only by a user toggle via dynamic import.
+The server validates IDs against the catalog and checks regional membership and renown. An unknown ID returns 400. A known but unavailable target or locked destination returns 409. Changing an activity or region settles elapsed ticks first, including when an otherwise valid request is refused for a regional restriction. Selecting the current activity or destination again preserves the tick boundary.
 
-Viewer exports default React `StateViewer({character}: {character: Character})`. Pure read-only Babylon canvas. Use local geometry, show single map tile, player/enemy, gathering nodes. Render state; no API calls, rewards, clocks, or simulation. Graceful message for missing WebGL, dispose all engine resources, support reduced motion. Viewer closed by default and not necessary to play.
+Passwords use salted scrypt. SQLite stores session token hashes. The browser receives an opaque HttpOnly SameSite=Strict cookie lasting seven days. Authentication routes limit repeated attempts. Foreign-origin writes are rejected.
+
+## Regions, rewards and combat
+
+- A region lists node and enemy IDs. A node determines the skill, item choices and weights. The chance for an entry is its weight divided by the table's total. A weight of 2 in a 70/25/2 table means 2 out of 97.
+- Each successful gather and each kill increments local renown. Skill counters span regions. Inventory stacks use item IDs. The item's rarity label is independent of its drop weight.
+- Changing regions sets the activity to idle and selects the destination's first enemy at full health. The arrival description appears on the first visit. The player's current HP carries over.
+- Only a surviving enemy retaliates. Switching opponents resets enemy HP. Resting and returning to the same opponent in the same region preserves its wounds.
+- The field notes retain 30 recent character messages. The [authored timeline](../creatives/HISTORY.md) lives outside the simulation.
+
+## Time and saves
+
+The server processes one activity every 2,000 ms. The background ticker and request handlers call the same reconciliation function. Elapsed full ticks above 43,200 are discarded, the most recent day is applied and the fractional remainder is retained. A real activity switch starts a fresh interval. SQLite transactions store character state, RNG state and the tick boundary together.
+
+`loadState` treats unversioned blobs as v1, upgrades them in memory and rejects unknown future versions. V1 skill activities map to starting nodes. T1 maps to loot slot 1, T2–3 to slot 2 and T4–5 to slot 3. Starting renown is the sum of historical gathers and wins. A subsequent save writes v2.
+
+**Content editing risk.** The current v1 upgrade reads live loot order and the first starting enemy. Reordering those lists can change what the same legacy save becomes. Preserve old identifiers and ordering until the upgrade has explicit historical mappings and a reorder regression test. Existing v2 saves also refer to region, node, enemy and item IDs. A display-name edit needs no save rewrite.
+
+## Rendering
+
+React requests state about a second after each completed poll and pauses polling in hidden tabs. The optional Babylon component consumes a character snapshot. It makes no simulation requests. Both views currently reuse one environment and position gathering markers by skill. Multiple nodes of the same skill in one region would share an anchor. See the [first art experiment](../creatives/ART.md) for a proposed alternative.
+
+For tests, `buildApp` accepts a database path, a server-side clock, ticker and static-serving switches, and proxy configuration. The HTTP API accepts no client clock, reward, HP or inventory overrides.

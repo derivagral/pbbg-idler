@@ -1,40 +1,21 @@
-# Working demonstration
+# Play the region build
 
-Captured from the production build in Chromium on November 14, 2026. These are screenshots of a real account and live server snapshots, produced by the passing browser suite.
+Follow the [local setup](../README.md). Create an account and name a character. The three names below belong to the current playable draft.
 
-![Hearthwild playable dashboard](demo.png)
+1. In The Hearthwild, try the copper seam. Check the possible finds on the node, then watch inventory and local renown change. Compare the stream's finds with the seam's.
+2. Fight the Bramble rat. From full health it takes three attacks to earn the first combat drop. Rest, then resume gathering. Close the tab and return to see progress.
+3. At 300 local renown, travel to The Drowned Fen. From zero this takes ten minutes of continuous gathering. Arrival starts you resting. Check that earlier inventory remains and the new gathering choices omit woodcutting.
+4. Earn 600 renown in the Fen to open The Kilnworks. This takes twenty minutes of continuous gathering there. The workshops offer woodcutting again and no fishing. Return to a previously visited region to compare your local renown.
+5. Toggle the optional 3D viewer. It displays activity and HP from the server. All regions currently share the same scenery and the same placeholder creature mesh. Closing it leaves play unchanged.
 
-## Try it
+## Verification at `dbdfa0a`
 
-With Node.js 24+:
+`npm run check` passed TypeScript, 15 server tests, the production build and three Chromium scenarios. The automated browser suite covers the starting region. A separate Chromium check at 390 CSS pixels used an in-memory database and a test server clock to unlock and visit all three regions. It selected a map node in each and confirmed 4, 3 and 3 pins respectively. The SVG illustration was identical across the three visits.
 
-```sh
-npm ci
-npm run build
-npm start
-```
+The build reported an optional viewer chunk of about 278 kB gzip and an entry JavaScript chunk of about 81 kB gzip. These are individual build outputs. Additional chunks and assets affect actual transfer. The viewer is loaded on demand.
 
-Open http://localhost:3001, create an account and character, then choose any gathering skill. Inventory updates on two-second server ticks. Switch to combat to watch a rat fight automatically, or rest to recover. Reload or return after logging out to resume the same character. Open the 3D viewer to inspect the current activity without changing the simulation.
+## Original single-tile captures
 
-## Optional Babylon viewer
+The following images are historical references from the first playable version. The current game has a region selector, per-node finds and item stacks.
 
-![Live Babylon snapshot visualization](viewer.png)
-
-The viewer is closed by default. It only receives character snapshots, renders local geometry and updates positions and health bars. It makes no API calls and cannot grant rewards or run combat. The browser suite also disables WebGL and verifies gathering still works.
-
-[See the mobile capture](mobile.png).
-
-## Verified result
-
-`npm run check` completed successfully:
-
-- TypeScript: passed.
-- Server integration: **10 passed, 0 failed**.
-- Production build: passed.
-- Chromium browser scenarios: **3 passed, 0 failed**.
-
-Integration coverage includes authentication and private sessions, account isolation, all four skills and all five reward tiers, deterministic reward frequencies, tick boundaries, exact restart/RNG persistence, offline limits, single-target combat and recovery, rejected client clocks/rewards, session expiry, and background progress with no connected client.
-
-Browser coverage includes account creation through returning login, all four gathering actions, inventory persistence after reload, a combat victory, progress while the page is absent, the actual Babylon canvas, missing-WebGL fallback, and desktop/mobile overflow checks. Images are captured in the browser test outputs; these copies document the verified run.
-
-There are no unresolved test failures. The build emits a size warning for the optional Babylon chunk (approximately 1.13 MB before gzip, 278 KB gzip); core gameplay loads separately. This is a local Node/SQLite demonstration; public hosting is not provisioned. Catch-up after server downtime is limited to the latest 24 hours per reconciliation.
+[Original dashboard](demo.png) · [Mobile layout](mobile.png) · [Babylon diorama](viewer.png)

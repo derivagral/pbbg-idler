@@ -1,12 +1,12 @@
-# Hearthwild · PBBG Idler
+# PBBG Idler
 
-A playable browser idle RPG vertical slice. One character, one map tile, four gathering skills and one endlessly respawning 1v1 enemy. TypeScript throughout; the Node server owns every tick, reward, combat hit and timestamp. Babylon is a lazy-loaded, optional viewer.
+A browser idle RPG in a TypeScript monorepo. One character can gather at local nodes, fight one opponent at a time, rest and travel between three prototype regions. The server runs the simulation even when the browser is closed. The optional Babylon viewer renders the latest state.
 
-[View the working demonstration and verification results](docs/DEMO.md).
+[Worldbuilding notebook](creatives/README.md) · [Playthrough](docs/DEMO.md) · [API and saves](docs/CONTRACTS.md) · [Current game content](packages/contracts/src/content.ts)
 
-## Run
+## Run locally
 
-Requires **Node.js 24+** (uses built-in `node:sqlite`) and npm.
+Use Node.js 24+ and npm. The server uses the built-in `node:sqlite` module.
 
 ```sh
 npm ci
@@ -14,62 +14,49 @@ npm run build
 npm start
 ```
 
-Open **http://localhost:3001**. Create an account, name your character, then select a gathering action or fight. No seeded accounts or external services are required. The server creates `data/game.sqlite`; keep that file to retain accounts, sessions and characters. Shut down with Ctrl+C and restart with the same command to resume progress.
+Open [localhost on port 3001](http://localhost:3001). Create an account and name your character. No external services or seeded accounts are required. Keep `data/game.sqlite` to retain your accounts, sessions and progress between starts.
 
-For development, `npm run dev` starts the API on 3001 and Vite on **http://localhost:5173**. For a writable npm cache in sandboxed environments, use `npm ci --cache ./work/npm-cache`.
+For development, `npm run dev` starts the API on 3001 and Vite on [port 5173](http://localhost:5173). If the default npm cache is read-only, use `npm ci --cache ./work/npm-cache`.
 
-## Play the slice
+## Play the current prototype
 
-1. Create an account with a unique username and a password of at least eight characters.
-2. Create your single character and enter **The Hearthwild**.
-3. Choose **Woodcutting**, **Mining**, **Fishing** or **Foraging**. Every two seconds the server rolls one reward and adds it to inventory.
-4. Choose **Fight Bramble rat** for automatic 1v1 encounters, or **Rest** to recover health. Only one activity runs at a time.
-5. Reload, log out, or close the browser. Progress persists. Log back in to inspect it.
-6. Optionally open the **3D viewer**. It renders server snapshots; closing it or lacking WebGL has no effect on play.
+Pick one gathering node, enemy or rest activity. Every two seconds the server advances that activity. One completed gather or one victory earns one renown **in the current region**. Travel to a different unlocked region starts you resting and retains inventory.
 
-| Reward tier | Chance | Items per gathering action |
-| --- | ---: | ---: |
-| T1 Common | 60% | 5 |
-| T2 Uncommon | 25% | 4 |
-| T3 Rare | 10% | 3 |
-| T4 Epic | 4% | 2 |
-| T5 Mythic | 1% | 1 |
+| Working name | Access | Gathering skills |
+| --- | --- | --- |
+| The Hearthwild | Starting region | Woodcutting, mining, fishing, foraging |
+| The Drowned Fen | 300 Hearthwild renown | Mining, fishing, foraging |
+| The Kilnworks | 600 Drowned Fen renown | Woodcutting, mining, foraging |
 
-All four skills use this table, with separate inventory stacks for every tier. Higher tiers are deliberately rarer and yield fewer items. Skills record actions and items gathered. Combat records victories and defeats; it grants no gathering items. There is no crafting, equipment, economy or quest system.
+Each gathering node has its own three weighted finds. Every kill rolls once on that enemy's drop table. Inventory stacks are grouped by region. The game defines five rarity labels, with tiers 1–4 in use. The original five possible rewards per skill have been replaced by local loot tables.
 
-The player has 30 HP and deals 6 damage per tick. The rat has 18 HP and returns 3 damage if still alive. A new rat appears after a victory. Health carries between fights; defeat triggers recovery on the next combat tick. Rest heals 3 HP per tick.
+The player has 30 HP and attacks first for 6 damage. A surviving opponent retaliates. After a win the next opponent of that type appears on the next combat tick. A defeat costs a recovery tick. Rest restores 3 HP per tick. Enemy levels are advisory. Some tougher opponents can defeat a fresh character every time in uninterrupted auto-combat.
 
-## Authority and persistence
+## Where to work
 
-`packages/contracts` defines the API and snapshots. `apps/server` implements Fastify, the tick engine, salted scrypt passwords, opaque cookie sessions and SQLite storage. `apps/web` implements React and Vite; `src/viewer` is isolated Babylon rendering code. See [the implementation contracts](docs/CONTRACTS.md).
-
-The client sends only login details, a character name or an activity choice. It cannot submit time, elapsed ticks, rewards, damage or inventory changes. Server validation rejects extra properties. The stored PRNG state, tick boundary and character snapshot commit together in SQLite transactions. Repeated state requests and process restarts cannot replay paid ticks. The same engine handles a two-second background loop and catch-up on requests.
-
-Catch-up is limited to the most recent **24 hours per reconciliation** and keeps fractional tick time. If the server has been stopped longer, it records a visible cap notice. While the server remains running, ticks continue even with every browser closed. Switching activities settles the old one first and starts a new boundary; selecting the same activity does not reset progress.
-
-The SQLite database is private server data and is gitignored. Sessions expire after seven days; logout revokes the active session. Cookies are HttpOnly and SameSite=Strict; foreign-origin mutations and excessive authentication attempts are rejected.
+- Start in [creatives/](creatives/README.md) for geography, society, authored history and art direction. Current names, lore and balance are working examples. The notebook explains how to bring in a summary from another conversation.
+- Edit [content.ts](packages/contracts/src/content.ts) for the playable catalog and [index.ts](packages/contracts/src/index.ts) for the API types. Display names can change independently of saved IDs.
+- [Fastify and SQLite](apps/server/src/app.ts) handle authentication and persistence. The [engine](apps/server/src/engine.ts) owns simulation, randomness and catch-up.
+- The [React interface](apps/web/src/App.tsx) and [optional 3D viewer](apps/web/src/viewer/StateViewer.tsx) share the catalog. Region-specific artwork is a [proposed experiment](creatives/ART.md).
 
 ## Verification
 
 ```sh
-npm run typecheck
-npm test
-npm run build
-npm run test:browser
-# Or all four, in that order:
 npm run check
 ```
 
-Browser tests use Playwright and Chromium, with `/usr/bin/chromium` by default. Set `CHROMIUM_PATH` to another installed Chromium executable. Tests start an isolated production server with a separate database in `work/browser-test.sqlite`; stop other services on port 3001 first. On a system without Chromium, install Playwright Chromium with `npx playwright install chromium`, then rerun the suite; it falls back to Playwright’s installed browser when system Chromium is absent.
+This runs `npm run typecheck`, `npm test`, `npm run build` and `npm run test:browser` in order. The integration suite covers server state, travel, local loot, save upgrades, sessions and offline progress. Playwright exercises the starting region, returning login, persistence, responsive layout and WebGL fallback.
 
-Integration tests cover authentication, account isolation, exact reward weights and yields, deterministic catch-up, activity boundaries, combat, restart persistence and invalid or forged input. Browser tests exercise the complete account flow, all four skills, inventory after reload, combat, returning login, idle progress without a page, a real Babylon canvas, WebGL fallback, and desktop/mobile widths. Playwright retains failure traces in `test-results/` and writes an HTML report to `playwright-report/`.
+Leave port 3001 available for Playwright. It launches the production build with a separate database under `work/`. It uses `CHROMIUM_PATH`, system Chromium at `/usr/bin/chromium`, or Playwright's browser. Run `npx playwright install chromium` if necessary. Reports go to `playwright-report/` with failure traces in `test-results/`.
 
-## Runtime configuration and limits
+## Runtime configuration
 
-- `PORT`: API and production frontend port (default `3001`).
-- `HOST`: bind address (default `0.0.0.0`).
-- `DB_PATH`: SQLite file (default `<repo>/data/game.sqlite`).
-- `TRUST_PROXY=true`: trust `X-Forwarded-*` headers when running behind a reverse proxy, so auth rate limits key on the real client IP (default off).
-- `COOKIE_SECURE=true`: mark session cookies Secure for an HTTPS environment (default off for local HTTP).
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `PORT` | `3001` | API and production frontend port |
+| `HOST` | `0.0.0.0` | Listen address |
+| `DB_PATH` | `data/game.sqlite` | Absolute or repository-relative database path |
+| `TRUST_PROXY` | Off | Set to `true` only behind a trusted proxy that controls forwarded headers |
+| `COOKIE_SECURE` | Off | Set to `true` to require HTTPS session cookies |
 
-This proof of concept runs one Node process against one local SQLite database. It has no external hosting dependency. Keep the database on persistent storage. Multi-instance scheduling, production account recovery and database migrations are outside this vertical slice. Do not run multiple tick schedulers against the same database.
+Run a single Node process with persistent local SQLite storage. Catch-up after a gap is limited to the latest 24 hours per reconciliation. While the server is running, closed browsers continue to accrue progress through background ticks.
