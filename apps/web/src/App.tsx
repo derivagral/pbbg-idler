@@ -5,10 +5,15 @@ import {
   NODES,
   REGIONS,
   REGION_LIST,
+  GAME,
+  PLAYER_BASE,
   SKILL_INFO,
+  START_REGION,
+  TICK_MS,
   TIERS,
   isRegionUnlocked,
   type Activity,
+  type RegionDef,
   type Character,
   type Skill,
   type Snapshot,
@@ -89,7 +94,7 @@ function Icon({ name, size = 22 }: { name: string; size?: number }) {
     </svg>
   );
 }
-function WorldArt() {
+function WorldArt({ region }: { region: RegionDef }) {
   const trees = [
     [50, 64, 1.3],
     [90, 43, 0.9],
@@ -127,7 +132,7 @@ function WorldArt() {
       viewBox="0 0 740 300"
       preserveAspectRatio="xMidYMid slice"
       role="img"
-      aria-label="A map of the Hearthwild: forest, mine, fishing stream and herb meadow"
+      aria-label={`A map of ${region.name}: ${region.nodes.map((id) => NODES[id].name.toLowerCase()).join(", ")}`}
     >
       <defs>
         <linearGradient id="land" x2="1" y2="1">
@@ -425,7 +430,11 @@ export default function App() {
   const act = (activity: Activity) => void mutate("/api/activity", activity);
   const travelTo = (regionId: string) => void mutate("/api/travel", { regionId });
   const character = snapshot?.character;
-  const region = character ? REGIONS[character.regionId] : REGIONS.hearthwild;
+  const region = REGIONS[character?.regionId ?? START_REGION];
+  const tickSeconds = (snapshot?.tickMs ?? TICK_MS) / 1000;
+  useEffect(() => {
+    document.title = `${region.name} · ${GAME.name}`;
+  }, [region.name]);
   const regionIndex = REGION_LIST.indexOf(region);
   const totalItems =
     character?.inventory.reduce((sum, item) => sum + item.quantity, 0) || 0;
@@ -439,17 +448,19 @@ export default function App() {
   return (
     <div className="app-shell">
       <header className="site-header">
-        <a className="brand" href="/" aria-label="Hearthwild home">
+        <a className="brand" href="/" aria-label={`${GAME.name} home`}>
           <span className="brand-mark">
             <Icon name="leaf" size={25} />
           </span>
           <span>
-            HEARTHWILD<small>A PERSISTENT LITTLE WORLD</small>
+            {GAME.name.toUpperCase()}
+            <small>{GAME.tagline.toUpperCase()}</small>
           </span>
         </a>
         <div className="header-right">
           <span className="world-status">
-            <i /> World online <span className="muted">/ 2s ticks</span>
+            <i /> World online{" "}
+            <span className="muted">/ {TICK_MS / 1000}s ticks</span>
           </span>
           {snapshot && (
             <button
@@ -481,12 +492,15 @@ export default function App() {
               <br className="desktop-break" /> turning, even when you step away.
             </p>
             <div className="welcome-map">
-              <WorldArt />
-              <span className="map-coordinate">THE HEARTHWILD · 00, 00</span>
+              <WorldArt region={region} />
+              <span className="map-coordinate">
+                {region.name.toUpperCase()} · 00, 00
+              </span>
             </div>
             <div className="welcome-features">
               <span>
-                <Icon name="woodcutting" size={18} /> Four gathering skills
+                <Icon name="woodcutting" size={18} /> {REGION_LIST.length} regions to
+                work
               </span>
               <span>
                 <Icon name="combat" size={18} /> Idle combat
@@ -588,7 +602,7 @@ export default function App() {
             <h1>
               Who walks
               <br />
-              the Hearthwild?
+              {region.name.replace(/^The /, "the ")}?
             </h1>
             <p className="subtle">
               One character. One quiet corner of the world.
@@ -616,13 +630,13 @@ export default function App() {
                 />
               </label>
               <button disabled={busy} className="primary-button">
-                Enter the Hearthwild
+                Enter {region.name.replace(/^The /, "the ")}
                 <Icon name="arrow" size={18} />
               </button>
             </form>
           </section>
           <div className="character-map">
-            <WorldArt />
+            <WorldArt region={region} />
             <span className="map-coordinate">
               YOUR FIRST AND ONLY TILE · 00, 00
             </span>
@@ -654,7 +668,7 @@ export default function App() {
                 <small>
                   {character.activity.kind === "idle"
                     ? "Taking a moment."
-                    : "Working every 2 seconds"}
+                    : `Working every ${tickSeconds} seconds`}
                 </small>
               </span>
             </div>
@@ -669,7 +683,9 @@ export default function App() {
               max={character.maxHp}
               value={character.hp}
             />
-            <p className="health-note">Rest to recover 3 HP per tick.</p>
+            <p className="health-note">
+              Rest to recover {PLAYER_BASE.restHeal} HP per tick.
+            </p>
             <button
               className={`rest-button ${character.activity.kind === "idle" ? "selected" : ""}`}
               onClick={() => act({ kind: "idle" })}
@@ -756,7 +772,7 @@ export default function App() {
               </div>
             )}
             <section className="map-panel" aria-label={`${region.name} map`}>
-              <WorldArt />
+              <WorldArt region={region} />
               <div className="map-topline">
                 <span>
                   <i /> {region.name.toUpperCase()}
@@ -910,7 +926,7 @@ export default function App() {
                 <p className="mini-label">THREATS NEARBY</p>
                 <h2 id="combat-heading">Trouble in {region.name}.</h2>
                 <p>
-                  1v1 auto-combat · you hit for 6 · {character.combat.wins}{" "}
+                  1v1 auto-combat · you hit for {PLAYER_BASE.attack} · {character.combat.wins}{" "}
                   wins · {character.combat.defeats} defeats
                 </p>
                 <div className="enemy-health">

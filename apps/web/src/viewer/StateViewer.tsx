@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { NODES, type Character, type Skill } from "@idler/contracts";
+import { NODES, REGIONS, type Character, type Skill } from "@idler/contracts";
 import { Engine } from "@babylonjs/core/Engines/engine";
 import { Scene } from "@babylonjs/core/scene";
 import { ArcRotateCamera } from "@babylonjs/core/Cameras/arcRotateCamera";
@@ -288,7 +288,8 @@ export default function StateViewer({ character }: { character: Character }) {
       );
       playerHealth.parent = player;
 
-      const rat = new TransformNode("bramble-rat", scene);
+      // Placeholder mesh for whichever enemy is selected.
+      const rat = new TransformNode("enemy", scene);
       rat.position.set(1.15, 0, -0.4);
       const ratBody = MeshBuilder.CreateSphere(
         "rat-body",
@@ -389,7 +390,7 @@ export default function StateViewer({ character }: { character: Character }) {
     <figure style={{ margin: 0 }} data-testid="state-viewer" data-ready={ready}>
       <canvas
         ref={canvasRef}
-        aria-label="Hearthwild 3D state viewer"
+        aria-label={`${REGIONS[character.regionId].name} 3D state viewer`}
         tabIndex={0}
         style={{
           display: "block",
@@ -412,7 +413,9 @@ export default function StateViewer({ character }: { character: Character }) {
         }}
       >
         <span>
-          {ready ? "Live view · The Hearthwild" : "Opening the field view…"}
+          {ready
+            ? `Live view · ${REGIONS[character.regionId].name}`
+            : "Opening the field view…"}
         </span>
         <span>Drag to orbit · Scroll to zoom · Read-only view</span>
       </figcaption>

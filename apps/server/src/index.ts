@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { GAME } from "@idler/contracts";
 import { buildApp } from "./app.ts";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
@@ -9,7 +10,7 @@ const app = await buildApp({
 const port = Number(process.env.PORT ?? 3001);
 try {
   await app.listen({ port, host: process.env.HOST ?? "0.0.0.0" });
-  console.log(`Hearthwild idle RPG ready at http://localhost:${port}`);
+  console.log(`${GAME.name} idle RPG ready at http://localhost:${port}`);
 } catch (error) {
   console.error(error);
   await app.close();

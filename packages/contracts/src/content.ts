@@ -66,6 +66,12 @@ export interface RegionDef {
   enemies: string[];
 }
 
+/** Game-level names. The start region happens to share the game's name. */
+export const GAME = {
+  name: "Hearthwild",
+  tagline: "A persistent little world",
+} as const;
+
 /** Player baseline until growth/equipment exist. Values match the slice. */
 export const PLAYER_BASE = { maxHp: 30, attack: 6, restHeal: 3 } as const;
 /** Renown per gather action or kill in a region. GUESS. */

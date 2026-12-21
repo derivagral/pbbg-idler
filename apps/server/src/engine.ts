@@ -269,6 +269,8 @@ const V1_NODE_BY_SKILL: Record<Skill, string> = {
   fishing: "hw-stream",
   foraging: "hw-meadow",
 };
+/** The slice's only enemy. */
+const V1_ENEMY = REGIONS[START_REGION].enemies[0];
 interface V1Character {
   tileId?: string;
   activity: { kind: string; skill?: Skill };
@@ -285,8 +287,8 @@ function upgradeV1(state: StoredCharacter) {
   if (old.activity.kind === "gather")
     character.activity = { kind: "gather", nodeId: V1_NODE_BY_SKILL[old.activity.skill!] };
   else if (old.activity.kind === "combat")
-    character.activity = { kind: "combat", enemyId: "bramble-rat" };
-  character.combat.enemyId = "bramble-rat";
+    character.activity = { kind: "combat", enemyId: V1_ENEMY };
+  character.combat.enemyId = V1_ENEMY;
   // Old T1 -> common, T2-3 -> uncommon, T4-5 -> the node's rare drop.
   const inventory = old.inventory;
   character.inventory = [];
