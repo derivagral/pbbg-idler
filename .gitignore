@@ -6,3 +6,4 @@ playwright-report/
 test-results/
 work/
 .env
+packages/worldgen/out/

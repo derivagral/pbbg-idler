@@ -15,9 +15,11 @@
     "build": "npm run build -w @idler/web",
     "start": "npm run start -w @idler/server",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test apps/server/test/*.test.ts",
+    "test": "tsx --test apps/server/test/*.test.ts packages/worldgen/test/*.test.ts",
     "test:browser": "playwright test",
-    "check": "npm run typecheck && npm test && npm run build && npm run test:browser"
+    "check": "npm run typecheck && npm test && npm run build && npm run test:browser",
+    "worldgen:preview": "npm run preview -w @idler/worldgen --",
+    "worldgen:web": "npm run preview:web -w @idler/worldgen"
   },
   "devDependencies": {
     "@playwright/test": "^1.56.1",

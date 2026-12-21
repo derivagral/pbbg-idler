@@ -1,0 +1,12 @@
+{
+  "name": "@idler/worldgen",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "scripts": {
+    "preview": "tsx scripts/preview.ts",
+    "preview:web": "vite --config preview/vite.config.ts",
+    "test": "tsx --test test/*.test.ts"
+  }
+}
