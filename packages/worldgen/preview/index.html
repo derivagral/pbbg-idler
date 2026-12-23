@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Worldgen explorer</title>
+    <style>
+      :root { color-scheme: dark; font: 14px/1.4 system-ui, sans-serif; }
+      body { margin: 0; background: #12171d; color: #d8dee6; display: grid; grid-template-columns: 1fr 300px; height: 100vh; }
+      main { display: grid; place-items: center; overflow: hidden; }
+      canvas { image-rendering: pixelated; width: min(92vh, 92%); aspect-ratio: 1; cursor: crosshair; }
+      aside { padding: 16px; border-left: 1px solid #263240; overflow: auto; }
+      label { display: block; margin: 0 0 10px; }
+      input, select, button { width: 100%; box-sizing: border-box; margin-top: 3px; padding: 5px; background: #1b232c; color: inherit; border: 1px solid #33424f; border-radius: 4px; }
+      pre { white-space: pre-wrap; font-size: 12px; background: #0d1116; padding: 8px; border-radius: 4px; }
+      .row { display: flex; gap: 8px; } .row > * { flex: 1; }
+    </style>
+  </head>
+  <body>
+    <main><canvas id="map"></canvas></main>
+    <aside>
+      <label>World seed <input id="seed" value="hearthwild" /></label>
+      <div class="row">
+        <label>Size <select id="size"><option>64</option><option selected>128</option><option>192</option><option>256</option></select></label>
+        <label>Shape <select id="shape"><option>continent</option><option>island</option><option>open</option></select></label>
+      </div>
+      <label>Layer <select id="layer"><option>terrain</option><option>regions</option><option>rainfall</option><option>elevation</option><option>features</option></select></label>
+      <label>Player seed (features layer) <input id="player" value="player-a" /></label>
+      <div class="row">
+        <label>Ocean <input id="ocean" type="range" min="0.1" max="0.7" step="0.01" value="0.42" /></label>
+        <label>Mountains <input id="mountains" type="range" min="0" max="1.5" step="0.05" value="0.85" /></label>
+      </div>
+      <div class="row">
+        <label>Wind <select id="wind"><option>west</option><option>east</option></select></label>
+        <label>River thr. <input id="river" type="number" value="30" min="5" step="5" /></label>
+      </div>
+      <button id="reroll">Random seed</button>
+      <pre id="stats"></pre>
+      <pre id="tile">Hover a tile</pre>
+    </aside>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>
